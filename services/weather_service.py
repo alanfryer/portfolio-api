@@ -9,11 +9,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+BASE_URL = "https://data.hub.api.metoffice.gov.uk"
 MET_OFFICE_URL = "https://data.hub.api.metoffice.gov.uk/sitespecific/v0/point"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 WEATHER_CODES_FILE = "weather_codes.json"
 MET_OFFICE_API_KEY = os.getenv("MET_OFFICE_API_KEY", "").strip()
-
+MET_OFFICE_OBS_API_KEY = os.getenv("MET_OFFICE_OBS_API_KEY", "").strip()
 # Setup standard structured logging instead of using print()
 logger = logging.getLogger("portfolio_app")
 
@@ -66,6 +67,7 @@ class WeatherService:
     def get_weather_code(self, code: str) -> str:
         """Return human-readable weather description for a Met Office weather code."""
         return self.WEATHER_CODES.get(str(code), "Unknown code")
+    
     def get_location_coordinates(self, location: str) -> Tuple[float, float]:
         cleaned = location.strip()
         if not cleaned:
@@ -115,98 +117,190 @@ class WeatherService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
         return coords   
 
-    def call_met_office(self, location: str, timesteps: str) -> Dict[str, Any]:
-        """Retrieve site-specific forecast properties from the Met Office DataHub API."""
-        if not MET_OFFICE_API_KEY:
-            logger.error("MET_OFFICE_API_KEY is missing or empty.")
+
+    def call_met_office(self,
+        api_url: str,
+        api_key: str,
+        query_params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Retrieve data from the Met Office DataHub API."""
+        if not api_key:
+            logger.error("Met Office API key is missing or empty.")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Weather service API key is not configured.",
+                detail="Weather service is not configured.",
             )
-
-        # Raises HTTPException automatically if location is invalid/not found
-        lat, lon = self.get_location_coordinates(location)
-        url = f"{MET_OFFICE_URL}/{timesteps.lstrip('/')}"
 
         headers = {
             "accept": "application/json",
-            "apikey": MET_OFFICE_API_KEY,
-        }
-
-        params = {
-            "excludeParameterMetadata": "TRUE",
-            "includeLocationName": "TRUE",
-            "latitude": lat,
-            "longitude": lon,
+            "apikey": api_key,
         }
 
         try:
-            response = _session.get(url, headers=headers, params=params, timeout=5.0)
+            response = _session.get(api_url, headers=headers, params=query_params, timeout=5.0)
             response.raise_for_status()
-            forecast = response.json()
+            return response.json()
 
-            if not isinstance(forecast, dict):
-                msg = f"Expected response to be a dictionary, got {type(forecast).__name__}."
-                logger.error(msg)
-                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg)
-
-            features = forecast.get("features")
-            if not features or not isinstance(features, list):
-                msg = f"No forecast features returned for '{location}'."
-                logger.warning(msg)
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
-
-            properties = features[0].get("properties")
-            if not isinstance(properties, dict):
-                msg = "Missing or invalid 'properties' object in forecast feature."
-                logger.warning(msg)
-                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg)
-
-            return properties
-
-        except HTTPException:
-            raise
         except requests.Timeout as e:
-            msg = f"Forecast request timed out for '{location}'"
-            logger.warning(msg)
+            logger.warning("Met Office API request timed out for URL: %s", url)
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail=msg,
-            ) from e
-        except requests.HTTPError as e:
-            status_code = e.response.status_code if e.response is not None else "Unknown"
-            msg = f"Met Office API HTTP error ({status_code}) retrieving forecast: {e}"
-            logger.warning(msg)
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=msg,
-            ) from e
-        except requests.RequestException as e:
-            msg = f"Network error getting forecast for '{location}': {e}"
-            logger.warning(msg)
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=msg,
-            ) from e
-        except (ValueError, KeyError, IndexError, TypeError) as e:
-            msg = f"Unexpected JSON structure in forecast response: {e}"
-            logger.error(msg)
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=msg,
+                detail="Weather service request timed out.",
             ) from e
 
+        except requests.HTTPError as e:
+            upstream_status = e.response.status_code if e.response is not None else "unknown"
+            logger.warning(
+                "Met Office API returned HTTP %s: %s", upstream_status, e
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Upstream weather service returned an error.",
+            ) from e
+
+        except requests.RequestException as e:
+            logger.warning("Network or parsing error calling Met Office API: %s", e)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Unable to reach upstream weather service.",
+            ) from e
+
+    @staticmethod
+    def _format_metric(value: Any, unit: str = "") -> str:
+        """Format an observation metric cleanly when sensor readings are missing."""
+        return f"{value}{unit}" if value is not None else "N/A"
+
+
+    def get_forecast(self, location: str) -> Dict:
+        """Retrieve and format current Met Office observations for a given location."""
+        if not location or not location.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Location must be provided.",
+            )
+
+        try:
+            coords = self.get_location_coordinates(location.strip())
+        except Exception as e:
+            logger.warning("Failed to geocode location '%s': %s", location, e)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Unable to resolve location coordinates.",
+            ) from e
+
+        if not coords or len(coords) != 2:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Could not find coordinates for location: {location}",
+            )
+
+        lat, lon = coords
+        query_params = {"lat": round(lat, 2), "lon": round(lon, 2)}
+
+        # 1. Find nearest observation site
+        nearest_sites = self.call_met_office(
+            f"{BASE_URL}/observation-land/1/nearest",
+            MET_OFFICE_OBS_API_KEY,
+            query_params,
+        )
+
+        if not isinstance(nearest_sites, list) or not nearest_sites:
+            logger.warning("No observation sites found near (%s, %s)", lat, lon)
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No weather observation stations found near that location.",
+            )
+
+        geohash = nearest_sites[0].get("geohash") if isinstance(nearest_sites[0], dict) else None
+        if not geohash:
+            logger.error("Missing 'geohash' in Met Office nearest site response: %s", nearest_sites[0])
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Invalid station data received from weather service.",
+            )
+
+        station = nearest_sites[0].get('area')
+        
+        # 2. Fetch observations for that geohash
+        observations = self.call_met_office(
+            f"{BASE_URL}/observation-land/1/{geohash}",
+            MET_OFFICE_OBS_API_KEY,
+        )
+
+        if not isinstance(observations, list) or not observations or not isinstance(observations[0], dict):
+            logger.warning("No observation records available for geohash '%s'", geohash)
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No current weather observations available for this station.",
+            )
+
+        latest = observations[0]
+        logger.debug("Latest observation payload for %s: %s", geohash, latest)
+
+        weather_code = latest.get("weather_code")
+        weather_description = (
+            self.get_weather_code(str(weather_code)) if weather_code is not None else "Unknown"
+        )
+        weather_date = latest.get('datetime')
+        
+        summary = (
+            f"{weather_description}, "
+            f"Temperature: {self._format_metric(latest.get('temperature'), '°C')}, "
+            f"Wind: Speed {self._format_metric(latest.get('wind_speed'), 'mph')}, "
+            f"Direction {self._format_metric(latest.get('wind_direction'))}, "
+            f"Gust {self._format_metric(latest.get('wind_gust'), 'mph')}, "
+            f"Humidity: {self._format_metric(latest.get('humidity'), '%')}, "
+            f"Visibility: {self._format_metric(latest.get('visibility'), 'm')}"
+        )
+
+        logger.info("Forecast summary for '%s': %s %s", location, weather_date, summary)
+        
+        return {
+                "location": location,
+                "met_location": station,
+                "date": weather_date,
+                "summary": summary,
+                "timeSeries": [latest]
+            }
 
     def get_hourly_forecast(self, location: str, target_date: str, target_hour: int) -> Dict:
         """Parse a forecast dictionary and return the formatted weather string for a target date and hour."""
         
-        forecast = self.call_met_office(location, "hourly")
+        lat, lon = self.get_location_coordinates(location)
+
+        query_params = {
+            "excludeParameterMetadata": "TRUE",
+            "includeLocationName": "TRUE",
+            "latitude": lat,
+            "longitude": lon,
+        }     
+        
+        forecast = self.call_met_office(
+            f"{BASE_URL}/sitespecific/v0/point/hourly",
+            MET_OFFICE_API_KEY,
+            query_params
+        )
+
+        features = forecast.get("features")
+        if not features or not isinstance(features, list):
+            msg = f"No forecast features returned for '{location}'."
+            logger.warning(msg)
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+
+        forecast = features[0].get("properties")
+
+        if not isinstance(forecast, dict):
+            msg = "Missing or invalid 'properties' object in forecast feature."
+            logger.warning(msg)
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg)
+        
         station = (forecast.get("location") or {}).get("name", "Unknown station")
         days = forecast.get("timeSeries", [])
 
         for day in days:
             try:
                 weather_date = day["time"]
+                logger.info(weather_date)
                 dt = datetime.strptime(weather_date, "%Y-%m-%dT%H:%MZ")
             except (KeyError, TypeError, ValueError) as e:
                 logger.warning("Skipping entry due to invalid or missing timestamp: %s", e)
@@ -215,15 +309,8 @@ class WeatherService:
             if dt.strftime("%d-%m-%Y") != target_date or dt.hour != target_hour:
                 continue
 
-            temp = day.get("screenTemperature", "N/A")
-            feels_like_temp = day.get("feelsLikeTemperature", "N/A")
-            wind_speed = day.get("windSpeed10m", "N/A")
             raw_dir = day.get("windDirectionFrom10m")
             wind_direction = self.degrees_to_compass(float(raw_dir)) if raw_dir is not None else "N/A"
-            wind_gust_speed = day.get("windGustSpeed10m", "N/A")
-            precipitation = day.get("probOfPrecipitation", "N/A")
-            humidity = day.get("screenRelativeHumidity", "N/A")
-            visibility = day.get("visibility", "N/A")
 
             weather_code = day.get("significantWeatherCode")
             weather_description = (
@@ -232,10 +319,16 @@ class WeatherService:
 
             summary = (
                 f"{weather_description}, "
-                f"Temperature: {temp}, Feels like {feels_like_temp}, "
-                f"Wind: Speed {wind_speed}mph, Direction {wind_direction}, Gust {wind_gust_speed}mph, "
-                f"Precipitation: {precipitation}%, Humidity: {humidity}%, Visibility: {visibility}m"
-            )   
+                f"Temperature: {self._format_metric(day.get("screenTemperature"), '°C')}, "
+                f"Precipitation: {self._format_metric(day.get("probOfPrecipitation"), '%')}, "
+                f"Wind: Speed {self._format_metric(day.get("windSpeed10m"), 'mph')}, "
+                f"Direction {self._format_metric(wind_direction,)}, "
+                f"Gust {self._format_metric(day.get("windGustSpeed10m"), 'mph')}, "
+                f"Humidity: {self._format_metric(day.get("screenRelativeHumidity"), '%')}, "
+                f"Visibility: {self._format_metric(day.get("visibility"), 'm')}"
+            )
+            
+            logger.info("Forecast summary for '%s': %s %s", location, weather_date, summary)
             
             return {
                 "location": location,
@@ -255,7 +348,34 @@ class WeatherService:
     def get_daily_forecast(self, location: str, target_date: str) -> Dict:
         """Parse a forecast dictionary and return the formatted weather string for a target date."""
         
-        forecast = self.call_met_office(location, "daily")
+        lat, lon = self.get_location_coordinates(location)
+
+        query_params = {
+            "excludeParameterMetadata": "TRUE",
+            "includeLocationName": "TRUE",
+            "latitude": lat,
+            "longitude": lon,
+        }     
+        
+        forecast = self.call_met_office(
+            f"{BASE_URL}/sitespecific/v0/point/daily",
+            MET_OFFICE_API_KEY,
+            query_params
+        )
+
+        features = forecast.get("features")
+        if not features or not isinstance(features, list):
+            msg = f"No forecast features returned for '{location}'."
+            logger.warning(msg)
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+
+        forecast = features[0].get("properties")
+
+        if not isinstance(forecast, dict):
+            msg = "Missing or invalid 'properties' object in forecast feature."
+            logger.warning(msg)
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg)
+        
         station = (forecast.get("location") or {}).get("name", "Unknown station")
         days = forecast.get("timeSeries", [])
 
@@ -270,33 +390,12 @@ class WeatherService:
             if dt.strftime("%d-%m-%Y") != target_date:
                 continue
 
-            day_temp = day.get("dayMaxScreenTemperature", "N/A")
-            night_temp = day.get("nightMinScreenTemperature", "N/A")
-            
-            day_feels_like = day.get("dayMaxFeelsLikeTemp", "N/A")
-            night_feels_like = day.get("nightMinFeelsLikeTemp", "N/A")
-            
-            day_wind_speed = day.get("midday10MWindSpeed", "N/A")
-            night_wind_speed = day.get("midnight10MWindSpeed", "N/A")
-            
             raw_dir = day.get("midday10MWindDirection")
             day_wind_direction = self.degrees_to_compass(float(raw_dir)) if raw_dir is not None else "N/A"            
 
             raw_dir = day.get("midnight10MWindDirection")
             night_wind_direction = self.degrees_to_compass(float(raw_dir)) if raw_dir is not None else "N/A" 
 
-            day_wind_gust_speed = day.get("midday10MWindGust", "N/A")
-            night_wind_gust_speed = day.get("midnight10MWindGust", "N/A")
-
-            day_precipitation = day.get("dayProbabilityOfPrecipitation", "N/A")
-            night_precipitation = day.get("nightProbabilityOfPrecipitation", "N/A")
-            
-            day_humidity = day.get("middayRelativeHumidity", "N/A")
-            night_humidity = day.get("midnightRelativeHumidity", "N/A")
-            
-            day_visibility = day.get("middayVisibility", "N/A")
-            night_visibility = day.get("midnightVisibility", "N/A")
-            
             weather_code = day.get("daySignificantWeatherCode")
             day_weather_description = (
                 self.get_weather_code(str(weather_code)) if weather_code is not None else "Unknown"
@@ -306,21 +405,31 @@ class WeatherService:
             night_weather_description = (
                 self.get_weather_code(str(weather_code)) if weather_code is not None else "Unknown"
             )
-
+            
             day_summary = (
                 f"{day_weather_description}, "
-                f"Temperature: {day_temp}, Feels like {day_feels_like}, "
-                f"Wind: Speed {day_wind_speed}mph, Direction {day_wind_direction}, Gust {day_wind_gust_speed}mph, "
-                f"Precipitation: {day_precipitation}%, Humidity: {day_humidity}%, Visibility: {day_visibility}m"
-            )   
-
+                f"Temperature: {self._format_metric(day.get("dayMaxScreenTemperature"), '°C')}, "
+                f"Feels Like: {self._format_metric(day.get("dayMaxFeelsLikeTemp"), '°C')}, "
+                f"Precipitation: {self._format_metric(day.get("dayProbabilityOfPrecipitation"), '%')}, "
+                f"Wind: Speed {self._format_metric(day.get("midday10MWindSpeed"), 'mph')}, "
+                f"Direction {self._format_metric(day_wind_direction,)}, "
+                f"Gust {self._format_metric(day.get("midday10MWindGust"), 'mph')}, "
+                f"Humidity: {self._format_metric(day.get("middayRelativeHumidity"), '%')}, "
+                f"Visibility: {self._format_metric(day.get("middayVisibility"), 'm')}"
+            )
+            
             night_summary = (
                 f"{night_weather_description}, "
-                f"Temperature: {night_temp}, Feels like {night_feels_like}, "
-                f"Wind: Speed {night_wind_speed}mph, Direction {night_wind_direction}, Gust {night_wind_gust_speed}mph, "
-                f"Precipitation: {night_precipitation}%, Humidity: {night_humidity}%, Visibility: {night_visibility}m"
-            )        
-                
+                f"Temperature: {self._format_metric(ay.get("nightMinScreenTemperature"), '°C')}, "
+                f"Feels Like: {self._format_metric(day.get("nightMinFeelsLikeTemp"), '°C')}, "
+                f"Precipitation: {self._format_metric(day.get("nightProbabilityOfPrecipitation"), '%')}, "
+                f"Wind: Speed {self._format_metric(day.get("midnight10MWindSpeed"), 'mph')}, "
+                f"Direction {self._format_metric(night_wind_direction,)}, "
+                f"Gust {self._format_metric(day.get("midnight10MWindGust"), 'mph')}, "
+                f"Humidity: {self._format_metric(day.get("midnightRelativeHumidity"), '%')}, "
+                f"Visibility: {self._format_metric(day.get("midnightVisibility"), 'm')}"
+            )
+
             return {
                 "location": location,
                 "met_location": station,
