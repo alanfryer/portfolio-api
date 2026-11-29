@@ -9,15 +9,13 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-BASE_URL = "https://data.hub.api.metoffice.gov.uk"
-MET_OFFICE_URL = "https://data.hub.api.metoffice.gov.uk/sitespecific/v0/point"
+MET_OFFICE_URL = "https://data.hub.api.metoffice.gov.uk"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 WEATHER_CODES_FILE = "weather_codes.json"
 MET_OFFICE_API_KEY = os.getenv("MET_OFFICE_API_KEY", "").strip()
 MET_OFFICE_OBS_API_KEY = os.getenv("MET_OFFICE_OBS_API_KEY", "").strip()
 # Setup standard structured logging instead of using print()
 logger = logging.getLogger("portfolio_app")
-
 
 
 # Reuse a single HTTP session with retries for connection pooling and resilience
@@ -27,29 +25,29 @@ _session.mount("https://", HTTPAdapter(max_retries=_retries))
 
 @lru_cache(maxsize=256)
 def _fetch_open_meteo_coords(cleaned_location: str) -> Optional[Tuple[float, float]]:
-  """Cached standalone helper to avoid memory leaks on `self`."""
-  params = {
-      "name": cleaned_location,
-      "count": 1,
-      "language": "en",
-      "format": "json",
-  }
-  response = _session.get(GEOCODE_URL, params=params, timeout=5.0)
-  response.raise_for_status()
-  data = response.json()
+    """Cached standalone helper to avoid memory leaks on `self`."""
+    params = {
+        "name": cleaned_location,
+        "count": 1,
+        "language": "en",
+        "format": "json",
+    }
+    response = _session.get(GEOCODE_URL, params=params, timeout=5.0)
+    response.raise_for_status()
+    data = response.json()
 
-  results = data.get("results")
-  if not results:
-    return None
+    results = data.get("results")
+    if not results:
+        return None
 
-  top_match = results[0]
-  return float(top_match["latitude"]), float(top_match["longitude"])
+    top_match = results[0]
+    return float(top_match["latitude"]), float(top_match["longitude"])
 class WeatherService:
     WEATHER_CODES: Dict[str, str] = None
     def __init__(self):
         if WeatherService.WEATHER_CODES is None:
             WeatherService.WEATHER_CODES = self._load_weather_codes()
-            
+
         logger.info("Initialized the Weather Service")
     
     @staticmethod    
@@ -63,7 +61,7 @@ class WeatherService:
         except (FileNotFoundError, json.JSONDecodeError, OSError) as e:
             logger.error("Could not load weather codes from '%s': %s", WEATHER_CODES_FILE, e)
             return {}
-   
+
     def get_weather_code(self, code: str) -> str:
         """Return human-readable weather description for a Met Office weather code."""
         return self.WEATHER_CODES.get(str(code), "Unknown code")
@@ -199,7 +197,7 @@ class WeatherService:
 
         # 1. Find nearest observation site
         nearest_sites = self.call_met_office(
-            f"{BASE_URL}/observation-land/1/nearest",
+            f"{MET_OFFICE_URL}/observation-land/1/nearest",
             MET_OFFICE_OBS_API_KEY,
             query_params,
         )
@@ -223,7 +221,7 @@ class WeatherService:
         
         # 2. Fetch observations for that geohash
         observations = self.call_met_office(
-            f"{BASE_URL}/observation-land/1/{geohash}",
+            f"{MET_OFFICE_URL}/observation-land/1/{geohash}",
             MET_OFFICE_OBS_API_KEY,
         )
 
@@ -253,7 +251,7 @@ class WeatherService:
             f"Visibility: {self._format_metric(latest.get('visibility'), 'm')}"
         )
 
-        logger.info("Forecast summary for '%s': %s %s", location, weather_date, summary)
+        logger.info("Weather Observation for '%s': %s %s", location, weather_date, summary)
         
         return {
                 "location": location,
@@ -276,7 +274,7 @@ class WeatherService:
         }     
         
         forecast = self.call_met_office(
-            f"{BASE_URL}/sitespecific/v0/point/hourly",
+            f"{MET_OFFICE_URL}/sitespecific/v0/point/hourly",
             MET_OFFICE_API_KEY,
             query_params
         )
@@ -328,7 +326,7 @@ class WeatherService:
                 f"Visibility: {self._format_metric(day.get("visibility"), 'm')}"
             )
             
-            logger.info("Forecast summary for '%s': %s %s", location, weather_date, summary)
+            logger.info("Hourly Forecast for '%s': %s %s", location, weather_date, summary)
             
             return {
                 "location": location,
@@ -358,7 +356,7 @@ class WeatherService:
         }     
         
         forecast = self.call_met_office(
-            f"{BASE_URL}/sitespecific/v0/point/daily",
+            f"{MET_OFFICE_URL}/sitespecific/v0/point/daily",
             MET_OFFICE_API_KEY,
             query_params
         )
@@ -420,7 +418,7 @@ class WeatherService:
             
             night_summary = (
                 f"{night_weather_description}, "
-                f"Temperature: {self._format_metric(ay.get("nightMinScreenTemperature"), '°C')}, "
+                f"Temperature: {self._format_metric(day.get("nightMinScreenTemperature"), '°C')}, "
                 f"Feels Like: {self._format_metric(day.get("nightMinFeelsLikeTemp"), '°C')}, "
                 f"Precipitation: {self._format_metric(day.get("nightProbabilityOfPrecipitation"), '%')}, "
                 f"Wind: Speed {self._format_metric(day.get("midnight10MWindSpeed"), 'mph')}, "
