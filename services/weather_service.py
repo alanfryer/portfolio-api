@@ -140,7 +140,7 @@ class WeatherService:
             return response.json()
 
         except requests.Timeout as e:
-            logger.warning("Met Office API request timed out for URL: %s", url)
+            logger.warning("Met Office API request timed out for URL: %s", api_url)
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail="Weather service request timed out.",
@@ -194,7 +194,7 @@ class WeatherService:
 
         lat, lon = coords
         query_params = {"lat": round(lat, 2), "lon": round(lon, 2)}
-
+        print(query_params)
         # 1. Find nearest observation site
         nearest_sites = self.call_met_office(
             f"{MET_OFFICE_URL}/observation-land/1/nearest",

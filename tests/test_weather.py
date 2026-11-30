@@ -162,6 +162,30 @@ def test_get_daily_forecast_endpoint_propagates_http_exceptions(
     assert response.json() == {"detail": detail}
 
 
+@pytest.mark.parametrize(
+    "status_code, detail",
+    [
+        (status.HTTP_400_BAD_REQUEST, "Location parameter cannot be empty."),
+        (status.HTTP_404_NOT_FOUND, "No forecast found matching 25-11-2026."),
+        (status.HTTP_502_BAD_GATEWAY, "Upstream Met Office error"),
+    ],
+)
+def test_get_forecast_endpoint_propagates_http_exceptions(
+    client, mock_weather_service, status_code, detail
+):
+    """Propagates HTTPException status codes and details raised by WeatherService."""
+    mock_weather_service.get_forecast.side_effect = HTTPException(
+        status_code=status_code, detail=detail
+    )
+
+    response = client.get(
+        "/v1/weather/forecast",
+        params={"location": "Northwich"},
+    )
+
+    assert response.status_code == status_code
+    assert response.json() == {"detail": detail}
+
 # ---------------------------------------------------------------------------
 # 3. Dependency Provider
 # ---------------------------------------------------------------------------
