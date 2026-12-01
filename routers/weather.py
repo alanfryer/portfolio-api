@@ -1,5 +1,6 @@
 import logging
-from fastapi import APIRouter, Depends
+from typing import Optional
+from fastapi import APIRouter, Depends, Query
 from services.weather_service import WeatherService
 
 # Initialise the router module for weather operations
@@ -39,15 +40,24 @@ def get_daily_forecast(
     
     return weather.get_daily_forecast(location, date)
 
-@router.get("/forecast")
-def get_forecast(
-    location: str, 
-    weather: WeatherService = Depends(get_weather_service)):
-    """
-    HTTP GET Endpoint: Fetches daily forecast for a date.
-
-    :param location: The location to return the weather for.
-    :return: A JSON dictionary containing the weather, or a JSONResponse on failure.
-    """
-    
-    return weather.get_forecast(location)
+@router.get("/observations")
+def get_observation(
+    location: str = Query(..., description="City or town name, e.g. Northwich"),
+    target_date: Optional[str] = Query(
+        None,
+        description="Optional date in DD-MM-YYYY format, e.g. 29-11-2026",
+        pattern=r"^\d{2}-\d{2}-\d{4}$",
+    ),
+    target_hour: Optional[int] = Query(
+        None,
+        ge=0,
+        le=23,
+        description="Optional hour (0-23), e.g. 14",
+    ),
+    service: WeatherService = Depends(get_weather_service),
+):
+    return service.get_observation(
+        location=location,
+        target_date=target_date,
+        target_hour=target_hour,
+    )

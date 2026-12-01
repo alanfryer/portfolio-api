@@ -168,17 +168,29 @@ class WeatherService:
         """Format an observation metric cleanly when sensor readings are missing."""
         return f"{value}{unit}" if value is not None else "N/A"
 
-
-    def get_forecast(self, location: str) -> Dict:
-        """Retrieve and format current Met Office observations for a given location."""
+    def get_observation(
+        self,
+        location: str,
+        target_date: Optional[str] = None,
+        target_hour: Optional[int] = None,
+    ) -> Dict:
+        """Retrieve and format Met Office observations for a location (latest or specific date/hour)."""
         if not location or not location.strip():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Location must be provided.",
             )
 
+        if (target_date is None) != (target_hour is None):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Both target_date and target_hour must be provided together.",
+            )
+
         try:
             coords = self.get_location_coordinates(location.strip())
+        except HTTPException:
+            raise
         except Exception as e:
             logger.warning("Failed to geocode location '%s': %s", location, e)
             raise HTTPException(
@@ -194,7 +206,7 @@ class WeatherService:
 
         lat, lon = coords
         query_params = {"lat": round(lat, 2), "lon": round(lon, 2)}
-        print(query_params)
+
         # 1. Find nearest observation site
         nearest_sites = self.call_met_office(
             f"{MET_OFFICE_URL}/observation-land/1/nearest",
@@ -217,49 +229,74 @@ class WeatherService:
                 detail="Invalid station data received from weather service.",
             )
 
-        station = nearest_sites[0].get('area')
-        
+        station = nearest_sites[0].get("area")
+
         # 2. Fetch observations for that geohash
         observations = self.call_met_office(
             f"{MET_OFFICE_URL}/observation-land/1/{geohash}",
             MET_OFFICE_OBS_API_KEY,
         )
 
-        if not isinstance(observations, list) or not observations or not isinstance(observations[0], dict):
+        if not isinstance(observations, list) or not observations:
             logger.warning("No observation records available for geohash '%s'", geohash)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="No current weather observations available for this station.",
             )
 
-        latest = observations[0]
-        logger.debug("Latest observation payload for %s: %s", geohash, latest)
+        # 3. Select observation (specific timestamp via next() or latest)
+        if target_date is not None and target_hour is not None:
+            try:
+                parsed_date = datetime.strptime(target_date, "%d-%m-%Y").strftime("%Y-%m-%d")
+                target_iso = f"{parsed_date}T{int(target_hour):02d}:00:00Z"
+            except (ValueError, TypeError) as e:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid target_date or target_hour format.",
+                ) from e
 
-        weather_code = latest.get("weather_code")
+            selected = next(
+                (obs for obs in observations if isinstance(obs, dict) and obs.get("datetime") == target_iso),
+                None,
+            )
+            if selected is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"No observation found matching {target_date} at {target_hour}:00.",
+                )
+        else:
+            selected = observations[0] if isinstance(observations[0], dict) else None
+            if selected is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="No current weather observations available for this station.",
+                )
+
+        weather_code = selected.get("weather_code")
         weather_description = (
             self.get_weather_code(str(weather_code)) if weather_code is not None else "Unknown"
         )
-        weather_date = latest.get('datetime')
-        
+        weather_date = selected.get("datetime")
+
         summary = (
             f"{weather_description}, "
-            f"Temperature: {self._format_metric(latest.get('temperature'), '°C')}, "
-            f"Wind: Speed {self._format_metric(latest.get('wind_speed'), 'mph')}, "
-            f"Direction {self._format_metric(latest.get('wind_direction'))}, "
-            f"Gust {self._format_metric(latest.get('wind_gust'), 'mph')}, "
-            f"Humidity: {self._format_metric(latest.get('humidity'), '%')}, "
-            f"Visibility: {self._format_metric(latest.get('visibility'), 'm')}"
+            f"Temperature: {self._format_metric(selected.get('temperature'), '°C')}, "
+            f"Wind: Speed {self._format_metric(selected.get('wind_speed'), 'mph')}, "
+            f"Direction {self._format_metric(selected.get('wind_direction'))}, "
+            f"Gust {self._format_metric(selected.get('wind_gust'), 'mph')}, "
+            f"Humidity: {self._format_metric(selected.get('humidity'), '%')}, "
+            f"Visibility: {self._format_metric(selected.get('visibility'), 'm')}"
         )
 
         logger.info("Weather Observation for '%s': %s %s", location, weather_date, summary)
-        
+
         return {
-                "location": location,
-                "met_location": station,
-                "date": weather_date,
-                "summary": summary,
-                "timeSeries": [latest]
-            }
+            "location": location,
+            "met_location": station,
+            "date": weather_date,
+            "summary": summary,
+            "timeSeries": [selected],
+        }
 
     def get_hourly_forecast(self, location: str, target_date: str, target_hour: int) -> Dict:
         """Parse a forecast dictionary and return the formatted weather string for a target date and hour."""

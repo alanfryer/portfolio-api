@@ -858,3 +858,80 @@ def test_get_daily_forecast_missing_station_and_metrics(service):
         },
     ]
     assert result["timeSeries"] == [partial_day]
+    
+def test_get_forecast_specific_time_success(service):
+    nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
+    observations = [
+        {"datetime": "2026-11-29T13:00:00Z", "temperature": 13.07, "weather_code": 1},
+        {
+            "datetime": "2026-11-29T14:00:00Z",
+            "temperature": 12.31,
+            "weather_code": 7,
+            "wind_speed": 5.6,
+            "wind_direction": "SW",
+            "wind_gust": 8.9,
+            "humidity": 76,
+            "visibility": 25190,
+        },
+        {"datetime": "2026-11-29T15:00:00Z", "temperature": 12.03, "weather_code": 1},
+    ]
+
+    with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
+         patch.object(service, "call_met_office", side_effect=[nearest_sites, observations]):
+
+        result = service.get_forecast("Northwich", target_date="29-11-2026", target_hour=14)
+
+    assert result["date"] == "2026-11-29T14:00:00Z"
+    assert result["timeSeries"] == [observations[1]]
+    assert result["summary"] == (
+        "Cloudy, "
+        "Temperature: 12.31°C, "
+        "Wind: Speed 5.6mph, "
+        "Direction SW, "
+        "Gust 8.9mph, "
+        "Humidity: 76%, "
+        "Visibility: 25190m"
+    )
+
+
+def test_get_forecast_specific_time_not_found_raises_404(service):
+    nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
+    observations = [{"datetime": "2026-11-29T14:00:00Z", "temperature": 12.31}]
+
+    with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
+         patch.object(service, "call_met_office", side_effect=[nearest_sites, observations]):
+
+        with pytest.raises(HTTPException) as exc:
+            service.get_forecast("Northwich", target_date="29-11-2026", target_hour=18)
+
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "No observation found matching 29-11-2026 at 18:00."
+
+
+@pytest.mark.parametrize(
+    "target_date,target_hour",
+    [
+        ("29-11-2026", None),
+        (None, 14),
+    ],
+)
+def test_get_forecast_partial_time_params_raises_400(service, target_date, target_hour):
+    with pytest.raises(HTTPException) as exc:
+        service.get_forecast("Northwich", target_date=target_date, target_hour=target_hour)
+
+    assert exc.value.status_code == 400
+    assert "Both target_date and target_hour" in exc.value.detail
+
+
+def test_get_forecast_invalid_date_format_raises_400(service):
+    nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
+    observations = [{"datetime": "2026-11-29T14:00:00Z"}]
+
+    with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
+         patch.object(service, "call_met_office", side_effect=[nearest_sites, observations]):
+
+        with pytest.raises(HTTPException) as exc:
+            service.get_forecast("Northwich", target_date="2026/11/29", target_hour=14)
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Invalid target_date or target_hour format."
