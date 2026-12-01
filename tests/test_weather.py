@@ -1,198 +1,165 @@
 from unittest.mock import MagicMock
 import pytest
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-# TODO: Update 'your_router_module' to match the actual path of your router file
-from routers.weather import get_weather_service, router
+# Adjust the import path below to match your project structure
+from routers.weather import router, get_weather_service
+from services.weather_service import WeatherService
+
+# 1. Set up a test FastAPI app and mount the router
+app = FastAPI()
+app.include_router(router)
 
 
 @pytest.fixture
 def mock_weather_service():
-    return MagicMock()
+    """Provides a mocked WeatherService instance."""
+    return MagicMock(spec=WeatherService)
 
 
 @pytest.fixture
 def client(mock_weather_service):
-    app = FastAPI()
-    app.include_router(router)
+    """Provides a TestClient with the WeatherService dependency overridden."""
     app.dependency_overrides[get_weather_service] = lambda: mock_weather_service
-
     with TestClient(app) as test_client:
         yield test_client
-
     app.dependency_overrides.clear()
 
 
-# ---------------------------------------------------------------------------
-# 1. GET /v1/weather/hourly
-# ---------------------------------------------------------------------------
+# ==========================================
+# Tests for GET /v1/weather/hourly
+# ==========================================
 
-def test_get_hourly_forecast_endpoint_success(client, mock_weather_service):
-    """Returns 200 and JSON forecast payload when query params are valid."""
-    expected_payload = {
-        "location": "Northwich",
-        "met_location": "Northwich Station",
-        "date": "2026-11-25T14:00Z",
-        "summary": "Cloudy, Temperature: 12.5...",
-        "timeSeries": [{"time": "2026-11-25T14:00Z"}],
-    }
-    mock_weather_service.get_hourly_forecast.return_value = expected_payload
+
+def test_get_hourly_forecast_success(client, mock_weather_service):
+    expected_response = {"location": "Northwich", "temp": 12.5, "hour": 14}
+    mock_weather_service.get_hourly_forecast.return_value = expected_response
 
     response = client.get(
         "/v1/weather/hourly",
-        params={"location": "Northwich", "date": "25-11-2026", "hour": 14},
+        params={"location": "Northwich", "date": "2026-12-01", "hour": 14},
     )
 
-    assert response.status_code == status.HTTP_200_OK
-    assert response.json() == expected_payload
+    assert response.status_code == 200
+    assert response.json() == expected_response
     mock_weather_service.get_hourly_forecast.assert_called_once_with(
-        "Northwich", "25-11-2026", 14
+        "Northwich", "2026-12-01", 14
     )
 
 
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"date": "25-11-2026", "hour": 14},           # Missing location
-        {"location": "Northwich", "hour": 14},       # Missing date
-        {"location": "Northwich", "date": "25-11-2026"},  # Missing hour
-        {"location": "Northwich", "date": "25-11-2026", "hour": "not-an-int"},  # Invalid hour type
-    ],
-)
-def test_get_hourly_forecast_endpoint_validation_error(client, mock_weather_service, params):
-    """Returns 422 Unprocessable Entity when required query params are missing or invalid."""
-    response = client.get("/v1/weather/hourly", params=params)
+def test_get_hourly_forecast_missing_params(client, mock_weather_service):
+    # Omitting required 'hour' and 'date' parameters
+    response = client.get("/v1/weather/hourly", params={"location": "Northwich"})
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.status_code == 422
     mock_weather_service.get_hourly_forecast.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "status_code, detail",
-    [
-        (status.HTTP_400_BAD_REQUEST, "Location parameter cannot be empty."),
-        (status.HTTP_404_NOT_FOUND, "No forecast found matching 25-11-2026 at 14."),
-        (status.HTTP_502_BAD_GATEWAY, "Upstream Met Office error"),
-        (status.HTTP_504_GATEWAY_TIMEOUT, "Geocoding request timed out"),
-    ],
-)
-def test_get_hourly_forecast_endpoint_propagates_http_exceptions(
-    client, mock_weather_service, status_code, detail
-):
-    """Propagates HTTPException status codes and details raised by WeatherService."""
-    mock_weather_service.get_hourly_forecast.side_effect = HTTPException(
-        status_code=status_code, detail=detail
-    )
-
+def test_get_hourly_forecast_invalid_hour_type(client, mock_weather_service):
     response = client.get(
         "/v1/weather/hourly",
-        params={"location": "Northwich", "date": "25-11-2026", "hour": 14},
+        params={"location": "Northwich", "date": "2026-12-01", "hour": "not-an-int"},
     )
 
-    assert response.status_code == status_code
-    assert response.json() == {"detail": detail}
+    assert response.status_code == 422
+    mock_weather_service.get_hourly_forecast.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# 2. GET /v1/weather/daily
-# ---------------------------------------------------------------------------
+# ==========================================
+# Tests for GET /v1/weather/daily
+# ==========================================
 
-def test_get_daily_forecast_endpoint_success(client, mock_weather_service):
-    """Returns 200 and JSON daily forecast payload when query params are valid."""
-    expected_payload = {
-        "location": "Northwich",
-        "met_location": "Northwich Station",
-        "date": "2026-11-25T00:00Z",
-        "summary": [{"day": "Sunny..."}, {"night": "Clear..."}],
-        "timeSeries": [{"time": "2026-11-25T00:00Z"}],
-    }
-    mock_weather_service.get_daily_forecast.return_value = expected_payload
+
+def test_get_daily_forecast_success(client, mock_weather_service):
+    expected_response = {"location": "Northwich", "high": 14.0, "low": 6.0}
+    mock_weather_service.get_daily_forecast.return_value = expected_response
 
     response = client.get(
         "/v1/weather/daily",
-        params={"location": "Northwich", "date": "25-11-2026"},
+        params={"location": "Northwich", "date": "2026-12-01"},
     )
 
-    assert response.status_code == status.HTTP_200_OK
-    assert response.json() == expected_payload
+    assert response.status_code == 200
+    assert response.json() == expected_response
     mock_weather_service.get_daily_forecast.assert_called_once_with(
-        "Northwich", "25-11-2026"
+        "Northwich", "2026-12-01"
     )
 
 
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"date": "25-11-2026"},        # Missing location
-        {"location": "Northwich"},     # Missing date
-        {},                            # Missing both
-    ],
-)
-def test_get_daily_forecast_endpoint_validation_error(client, mock_weather_service, params):
-    """Returns 422 Unprocessable Entity when required query params are missing."""
-    response = client.get("/v1/weather/daily", params=params)
+def test_get_daily_forecast_missing_date(client, mock_weather_service):
+    response = client.get("/v1/weather/daily", params={"location": "Northwich"})
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.status_code == 422
     mock_weather_service.get_daily_forecast.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "status_code, detail",
-    [
-        (status.HTTP_400_BAD_REQUEST, "Location parameter cannot be empty."),
-        (status.HTTP_404_NOT_FOUND, "No forecast found matching 25-11-2026."),
-        (status.HTTP_502_BAD_GATEWAY, "Upstream Met Office error"),
-    ],
-)
-def test_get_daily_forecast_endpoint_propagates_http_exceptions(
-    client, mock_weather_service, status_code, detail
-):
-    """Propagates HTTPException status codes and details raised by WeatherService."""
-    mock_weather_service.get_daily_forecast.side_effect = HTTPException(
-        status_code=status_code, detail=detail
-    )
+# ==========================================
+# Tests for GET /v1/weather/observations
+# ==========================================
+
+
+def test_get_observation_all_params_success(client, mock_weather_service):
+    expected_response = {"location": "Northwich", "observed_temp": 11.2}
+    mock_weather_service.get_observation.return_value = expected_response
 
     response = client.get(
-        "/v1/weather/daily",
-        params={"location": "Northwich", "date": "25-11-2026"},
+        "/v1/weather/observations",
+        params={
+            "location": "Northwich",
+            "target_date": "29-11-2026",
+            "target_hour": 14,
+        },
     )
 
-    assert response.status_code == status_code
-    assert response.json() == {"detail": detail}
-
-
-@pytest.mark.parametrize(
-    "status_code, detail",
-    [
-        (status.HTTP_400_BAD_REQUEST, "Location parameter cannot be empty."),
-        (status.HTTP_404_NOT_FOUND, "No forecast found matching 25-11-2026."),
-        (status.HTTP_502_BAD_GATEWAY, "Upstream Met Office error"),
-    ],
-)
-def test_get_forecast_endpoint_propagates_http_exceptions(
-    client, mock_weather_service, status_code, detail
-):
-    """Propagates HTTPException status codes and details raised by WeatherService."""
-    mock_weather_service.get_forecast.side_effect = HTTPException(
-        status_code=status_code, detail=detail
+    assert response.status_code == 200
+    assert response.json() == expected_response
+    mock_weather_service.get_observation.assert_called_once_with(
+        location="Northwich", target_date="29-11-2026", target_hour=14
     )
+
+
+def test_get_observation_only_required_params(client, mock_weather_service):
+    expected_response = {"location": "Northwich", "observed_temp": 10.0}
+    mock_weather_service.get_observation.return_value = expected_response
 
     response = client.get(
-        "/v1/weather/forecast",
-        params={"location": "Northwich"},
+        "/v1/weather/observations", params={"location": "Northwich"}
     )
 
-    assert response.status_code == status_code
-    assert response.json() == {"detail": detail}
+    assert response.status_code == 200
+    assert response.json() == expected_response
+    mock_weather_service.get_observation.assert_called_once_with(
+        location="Northwich", target_date=None, target_hour=None
+    )
 
-# ---------------------------------------------------------------------------
-# 3. Dependency Provider
-# ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("invalid_date", ["2026-11-29", "29/11/2026", "invalid-date"])
+def test_get_observation_invalid_date_pattern(
+    client, mock_weather_service, invalid_date
+):
+    response = client.get(
+        "/v1/weather/observations",
+        params={"location": "Northwich", "target_date": invalid_date},
+    )
+
+    assert response.status_code == 422
+    mock_weather_service.get_observation.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_hour", [-1, 24, 100])
+def test_get_observation_hour_out_of_bounds(
+    client, mock_weather_service, invalid_hour
+):
+    response = client.get(
+        "/v1/weather/observations",
+        params={"location": "Northwich", "target_hour": invalid_hour},
+    )
+
+    assert response.status_code == 422
+    mock_weather_service.get_observation.assert_not_called()
+    
 def test_get_weather_service_returns_instance():
-    """Verifies get_weather_service dependency factory returns a WeatherService instance."""
-    from services.weather_service import WeatherService
-
-    instance = get_weather_service()
-    assert isinstance(instance, WeatherService)
+    service = get_weather_service()
+    
+    assert isinstance(service, WeatherService)

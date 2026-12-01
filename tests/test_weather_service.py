@@ -257,7 +257,7 @@ def test_format_metric(value, unit, expected):
 @pytest.mark.parametrize("invalid_location", ["", "   ", None])
 def test_get_forecast_empty_or_whitespace_location(service, invalid_location):
     with pytest.raises(HTTPException) as exc:
-        service.get_forecast(invalid_location)
+        service.get_observation(invalid_location)
     assert exc.value.status_code == 400
     assert exc.value.detail == "Location must be provided."
 
@@ -267,7 +267,7 @@ def test_get_forecast_geocoding_exception_raises_502(service):
         service, "get_location_coordinates", side_effect=RuntimeError("API down")
     ):
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich")
+            service.get_observation("Northwich")
         assert exc.value.status_code == 502
         assert exc.value.detail == "Unable to resolve location coordinates."
 
@@ -276,7 +276,7 @@ def test_get_forecast_geocoding_exception_raises_502(service):
 def test_get_forecast_invalid_coords_length_raises_404(service, bad_coords):
     with patch.object(service, "get_location_coordinates", return_value=bad_coords):
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich")
+            service.get_observation("Northwich")
         assert exc.value.status_code == 404
         assert "Could not find coordinates" in exc.value.detail
 
@@ -290,7 +290,7 @@ def test_get_forecast_no_nearest_sites_raises_404(service, bad_sites_response):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", return_value=bad_sites_response):
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich")
+            service.get_observation("Northwich")
         assert exc.value.status_code == 404
         assert exc.value.detail == "No weather observation stations found near that location."
 
@@ -308,7 +308,7 @@ def test_get_forecast_missing_geohash_raises_502(service, invalid_site_entry):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", return_value=invalid_site_entry):
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich")
+            service.get_observation("Northwich")
         assert exc.value.status_code == 502
         assert exc.value.detail == "Invalid station data received from weather service."
 
@@ -324,7 +324,7 @@ def test_get_forecast_no_observations_raises_404(service, bad_obs_response):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", side_effect=[nearest_sites, bad_obs_response]):
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich")
+            service.get_observation("Northwich")
         assert exc.value.status_code == 404
         assert exc.value.detail == "No current weather observations available for this station."
 
@@ -350,7 +350,7 @@ def test_get_forecast_success_full_metrics(service):
          patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", side_effect=[nearest_sites, [latest_obs]]) as mock_call:
 
-        result = service.get_forecast("Northwich")
+        result = service.get_observation("Northwich")
 
     # Verify both Met Office API calls received the exact expected URLs, keys, and rounded params
     assert mock_call.call_count == 2
@@ -394,7 +394,7 @@ def test_get_forecast_success_missing_sensor_metrics(service):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", side_effect=[nearest_sites, [partial_obs]]):
 
-        result = service.get_forecast("Northwich")
+        result = service.get_observation("Northwich")
 
     assert result["summary"] == (
         "Unknown, "
@@ -879,7 +879,7 @@ def test_get_forecast_specific_time_success(service):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", side_effect=[nearest_sites, observations]):
 
-        result = service.get_forecast("Northwich", target_date="29-11-2026", target_hour=14)
+        result = service.get_observation("Northwich", target_date="29-11-2026", target_hour=14)
 
     assert result["date"] == "2026-11-29T14:00:00Z"
     assert result["timeSeries"] == [observations[1]]
@@ -902,7 +902,7 @@ def test_get_forecast_specific_time_not_found_raises_404(service):
          patch.object(service, "call_met_office", side_effect=[nearest_sites, observations]):
 
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich", target_date="29-11-2026", target_hour=18)
+            service.get_observation("Northwich", target_date="29-11-2026", target_hour=18)
 
     assert exc.value.status_code == 404
     assert exc.value.detail == "No observation found matching 29-11-2026 at 18:00."
@@ -917,7 +917,7 @@ def test_get_forecast_specific_time_not_found_raises_404(service):
 )
 def test_get_forecast_partial_time_params_raises_400(service, target_date, target_hour):
     with pytest.raises(HTTPException) as exc:
-        service.get_forecast("Northwich", target_date=target_date, target_hour=target_hour)
+        service.get_observation("Northwich", target_date=target_date, target_hour=target_hour)
 
     assert exc.value.status_code == 400
     assert "Both target_date and target_hour" in exc.value.detail
@@ -931,7 +931,7 @@ def test_get_forecast_invalid_date_format_raises_400(service):
          patch.object(service, "call_met_office", side_effect=[nearest_sites, observations]):
 
         with pytest.raises(HTTPException) as exc:
-            service.get_forecast("Northwich", target_date="2026/11/29", target_hour=14)
+            service.get_observation("Northwich", target_date="2026/11/29", target_hour=14)
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Invalid target_date or target_hour format."
