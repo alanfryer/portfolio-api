@@ -119,6 +119,7 @@ class PortfolioService:
         compiled_data = []
         portfolio_position = 0.00
         portfolio_daily_position = 0.00
+        portfolio_value = 0.00
 
         for item in stocks:
             symbol = item.get("symbol")
@@ -132,6 +133,7 @@ class PortfolioService:
     
                 portfolio_position += stock_res.overall_change
                 portfolio_daily_position += stock_res.daily_change
+                portfolio_value += stock_res.close_value
                 
                 if (position.lower() == "down") and stock_res.overall_change > 0:
                     continue
@@ -145,8 +147,9 @@ class PortfolioService:
                 logger.error(
                     f"Unhandled fatal calculation bypass for ticker symbol {symbol}: {str(e)}"
                 )
-
+        logger.info(f"{portfolio_value}")
         return StocksResponse(
+            portfolio_value=round(portfolio_value, 2),
             portfolio_daily_position=round(portfolio_daily_position, 2),
             portfolio_position=round(portfolio_position, 2),
             stocks=compiled_data,

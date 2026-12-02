@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import logging
@@ -243,34 +243,32 @@ class WeatherService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="No current weather observations available for this station.",
             )
-
+        if target_date is None and target_hour is None:
+            # If the date and time parameters are not set then set to the current date and hour
+            target_date = datetime.now(timezone.utc).strftime("%d-%m-%Y")
+            target_hour = datetime.now(timezone.utc).hour
+            
         # 3. Select observation (specific timestamp via next() or latest)
-        if target_date is not None and target_hour is not None:
-            try:
-                parsed_date = datetime.strptime(target_date, "%d-%m-%Y").strftime("%Y-%m-%d")
-                target_iso = f"{parsed_date}T{int(target_hour):02d}:00:00Z"
-            except (ValueError, TypeError) as e:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid target_date or target_hour format.",
-                ) from e
 
-            selected = next(
-                (obs for obs in observations if isinstance(obs, dict) and obs.get("datetime") == target_iso),
-                None,
+        try:
+            parsed_date = datetime.strptime(target_date, "%d-%m-%Y").strftime("%Y-%m-%d")
+            target_iso = f"{parsed_date}T{int(target_hour):02d}:00:00Z"
+        except (ValueError, TypeError) as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid target_date or target_hour format.",
+            ) from e
+
+        selected = next(
+            (obs for obs in observations if isinstance(obs, dict) and obs.get("datetime") == target_iso),
+            None,
+        )
+        
+        if selected is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No observation found matching {target_date} at {target_hour}:00.",
             )
-            if selected is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"No observation found matching {target_date} at {target_hour}:00.",
-                )
-        else:
-            selected = observations[0] if isinstance(observations[0], dict) else None
-            if selected is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="No current weather observations available for this station.",
-                )
 
         weather_code = selected.get("weather_code")
         weather_description = (

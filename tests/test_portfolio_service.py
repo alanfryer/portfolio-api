@@ -144,8 +144,8 @@ def test_get_portfolio_valuation_success(portfolio_service, mock_db_service):
     ]
 
     # 2. Mock specific StockResponse data models returned by get_latest_price
-    stock_1 = DummyStockResponse(symbol="AAPL", daily_change=10.50, overall_change=150.00)
-    stock_2 = DummyStockResponse(symbol="MSFT", daily_change=-5.25, overall_change=50.00)
+    stock_1 = DummyStockResponse(symbol="AAPL", daily_change=10.50, overall_change=150.00, close_value=2500.00)
+    stock_2 = DummyStockResponse(symbol="MSFT", daily_change=-5.25, overall_change=50.00, close_value=1000.00)
 
     # 3. Patch get_latest_price and StocksResponse mapping
     with patch.object(portfolio_service, 'get_latest_price') as mock_latest_price, \
@@ -158,9 +158,8 @@ def test_get_portfolio_valuation_success(portfolio_service, mock_db_service):
         result = portfolio_service.get_portfolio_valuation("user_portfolio_123", "Up")
 
         # Assert calculations: 
-        # portfolio_daily_position = 10.50 + (-5.25) = 5.25
-        # portfolio_position = 150.00 + 50.00 = 200.00
         assert result is not None
+        assert result.portfolio_value == 3500.0
         assert result.portfolio_daily_position == 5.25
         assert result.portfolio_position == 200.00
         assert len(result.stocks) == 2
@@ -187,7 +186,7 @@ def test_get_portfolio_valuation_fault_containment_and_skips(portfolio_service, 
         {"symbol": "GOOG"}  # Valid target asset
     ]
 
-    valid_stock = DummyStockResponse(symbol="GOOG", daily_change=25.00, overall_change=300.00)
+    valid_stock = DummyStockResponse(symbol="GOOG", daily_change=25.00, overall_change=300.00, close_value=2500.00)
 
     # 2. Configure mock actions for different symbols
     with patch.object(portfolio_service, 'get_latest_price') as mock_latest_price, \
@@ -208,6 +207,7 @@ def test_get_portfolio_valuation_fault_containment_and_skips(portfolio_service, 
 
         # Assert: Loop continues instead of crashing out. Total calculations exclude "INVALID"
         assert result is not None
+        assert result.portfolio_value == 2500.0
         assert result.portfolio_daily_position == 25.00
         assert result.portfolio_position == 300.00
         assert len(result.stocks) == 1
@@ -221,7 +221,7 @@ def test_get_portfolio_valuation_unhandled_exception_bypass(portfolio_service, m
         {"symbol": "AMZN"}
     ]
 
-    valid_stock = DummyStockResponse(symbol="AMZN", daily_change=5.00, overall_change=20.00)
+    valid_stock = DummyStockResponse(symbol="AMZN", daily_change=5.00, overall_change=20.00, close_value=1500.00)
 
     with patch.object(portfolio_service, 'get_latest_price') as mock_latest_price, \
         patch('services.portfolio_service.StocksResponse', side_effect=DummyStocksResponse):
@@ -238,6 +238,7 @@ def test_get_portfolio_valuation_unhandled_exception_bypass(portfolio_service, m
 
         # Assert: General exception was contained by the second try-except block
         assert result is not None
+        assert result.portfolio_value == 1500.0
         assert result.portfolio_daily_position == 5.00
         assert len(result.stocks) == 1
 

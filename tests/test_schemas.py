@@ -98,6 +98,7 @@ def test_stock_response_success(base_stock_data):
 def test_stocks_response_empty_list():
     """Verifies standard composite responses handle layout totals alongside zeroed entries."""
     response = StocksResponse(
+        portfolio_value=25000.00,
         portfolio_daily_position=120.50,
         portfolio_position=5400.00,
         stocks=[]

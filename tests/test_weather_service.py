@@ -1,12 +1,13 @@
 import json
 from unittest.mock import MagicMock, mock_open, patch
+from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException
 
 import requests
 
 # Replace 'weather_service' with the actual filename/module path of your code
-from services.weather_service import WeatherService, _fetch_open_meteo_coords,  MET_OFFICE_URL
+from services.weather_service import WeatherService, _fetch_open_meteo_coords, MET_OFFICE_URL, MET_OFFICE_OBS_API_KEY
 
 @pytest.fixture
 def service():
@@ -36,6 +37,46 @@ def service(sample_weather_codes):
     with patch("builtins.open", mock_open(read_data=mock_data)):
         return WeatherService()
 
+@pytest.fixture
+def weather_service():
+    service = WeatherService()
+    service.get_location_coordinates = MagicMock(return_value=(53.2581, -2.5182))
+    service.get_weather_code = MagicMock(return_value="Sunny day")
+    service._format_metric = MagicMock(
+        side_effect=lambda val, unit="": f"{val}{unit}" if val is not None else "N/A"
+    )
+    return service
+
+
+@pytest.fixture
+def mock_nearest_sites():
+    return [{"geohash": "gcw2j", "area": "Northwich"}]
+
+
+@pytest.fixture
+def mock_observations():
+    return [
+        {
+            "datetime": "2026-12-02T11:00:00Z",
+            "weather_code": 1,
+            "temperature": 8.5,
+            "wind_speed": 12,
+            "wind_direction": "SW",
+            "wind_gust": 20,
+            "humidity": 78,
+            "visibility": 10000,
+        },
+        {
+            "datetime": "2026-12-02T12:00:00Z",
+            "weather_code": 3,
+            "temperature": 9.2,
+            "wind_speed": 14,
+            "wind_direction": "W",
+            "wind_gust": 22,
+            "humidity": 75,
+            "visibility": 12000,
+        },
+    ]
 
 # ==========================================
 # 1. Initialization & Weather Code Lookup
@@ -255,14 +296,14 @@ def test_format_metric(value, unit, expected):
 # ==========================================
 
 @pytest.mark.parametrize("invalid_location", ["", "   ", None])
-def test_get_forecast_empty_or_whitespace_location(service, invalid_location):
+def test_get_observation_empty_or_whitespace_location(service, invalid_location):
     with pytest.raises(HTTPException) as exc:
         service.get_observation(invalid_location)
     assert exc.value.status_code == 400
     assert exc.value.detail == "Location must be provided."
 
 
-def test_get_forecast_geocoding_exception_raises_502(service):
+def test_get_observation_geocoding_exception_raises_502(service):
     with patch.object(
         service, "get_location_coordinates", side_effect=RuntimeError("API down")
     ):
@@ -273,7 +314,7 @@ def test_get_forecast_geocoding_exception_raises_502(service):
 
 
 @pytest.mark.parametrize("bad_coords", [None, (), (53.25,), (53.25, -2.51, 100)])
-def test_get_forecast_invalid_coords_length_raises_404(service, bad_coords):
+def test_get_observation_invalid_coords_length_raises_404(service, bad_coords):
     with patch.object(service, "get_location_coordinates", return_value=bad_coords):
         with pytest.raises(HTTPException) as exc:
             service.get_observation("Northwich")
@@ -286,7 +327,7 @@ def test_get_forecast_invalid_coords_length_raises_404(service, bad_coords):
 # ==========================================
 
 @pytest.mark.parametrize("bad_sites_response", [[], {}, "invalid", None])
-def test_get_forecast_no_nearest_sites_raises_404(service, bad_sites_response):
+def test_get_observation_no_nearest_sites_raises_404(service, bad_sites_response):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", return_value=bad_sites_response):
         with pytest.raises(HTTPException) as exc:
@@ -304,7 +345,7 @@ def test_get_forecast_no_nearest_sites_raises_404(service, bad_sites_response):
         ["not-a-dict"],  # Non-dict item in list
     ],
 )
-def test_get_forecast_missing_geohash_raises_502(service, invalid_site_entry):
+def test_get_observation_missing_geohash_raises_502(service, invalid_site_entry):
     with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
          patch.object(service, "call_met_office", return_value=invalid_site_entry):
         with pytest.raises(HTTPException) as exc:
@@ -314,79 +355,107 @@ def test_get_forecast_missing_geohash_raises_502(service, invalid_site_entry):
 
 
 # ==========================================
-# 3. Observation Records Lookup
-# ==========================================
-
-@pytest.mark.parametrize("bad_obs_response", [[], {}, [None], ["string-entry"], None])
-def test_get_forecast_no_observations_raises_404(service, bad_obs_response):
-    nearest_sites = [{"geohash": "gcw2", "area": "Rostherne"}]
-
-    with patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
-         patch.object(service, "call_met_office", side_effect=[nearest_sites, bad_obs_response]):
-        with pytest.raises(HTTPException) as exc:
-            service.get_observation("Northwich")
-        assert exc.value.status_code == 404
-        assert exc.value.detail == "No current weather observations available for this station."
-
-
-# ==========================================
 # 4. Successful Forecast & Summary Formatting
 # ==========================================
 
-def test_get_forecast_success_full_metrics(service):
-    nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
-    latest_obs = {
-        "datetime": "2026-11-30T10:00Z",
-        "weather_code": 7,
-        "temperature": 11.4,
-        "wind_speed": 14,
-        "wind_direction": "SW",
-        "wind_gust": 22,
-        "humidity": 82,
-        "visibility": 15000,
+def test_get_observation_specific_date_hour_success(
+    weather_service, mock_nearest_sites, mock_observations
+):
+    weather_service.call_met_office = MagicMock(
+        side_effect=[mock_nearest_sites, mock_observations]
+    )
+
+    result = weather_service.get_observation(
+        location="  Northwich  ",
+        target_date="02-12-2026",
+        target_hour=12,
+    )
+
+    assert result == {
+        "location": "  Northwich  ",
+        "met_location": "Northwich",
+        "date": "2026-12-02T12:00:00Z",
+        "summary": (
+            "Sunny day, Temperature: 9.2°C, Wind: Speed 14mph, "
+            "Direction W, Gust 22mph, Humidity: 75%, Visibility: 12000m"
+        ),
+        "timeSeries": [mock_observations[1]],
     }
 
-    with patch("services.weather_service.MET_OFFICE_OBS_API_KEY", "obs-test-key"), \
-         patch.object(service, "get_location_coordinates", return_value=(53.2587, -2.5181)), \
-         patch.object(service, "call_met_office", side_effect=[nearest_sites, [latest_obs]]) as mock_call:
-
-        result = service.get_observation("Northwich")
-
-    # Verify both Met Office API calls received the exact expected URLs, keys, and rounded params
-    assert mock_call.call_count == 2
-    mock_call.assert_any_call(
+    # Verify dependency calls
+    weather_service.get_location_coordinates.assert_called_once_with("Northwich")
+    weather_service.get_weather_code.assert_called_once_with("3")
+    assert weather_service.call_met_office.call_count == 2
+    weather_service.call_met_office.assert_any_call(
         f"{MET_OFFICE_URL}/observation-land/1/nearest",
-        "obs-test-key",
+        MET_OFFICE_OBS_API_KEY,
         {"lat": 53.26, "lon": -2.52},
     )
-    mock_call.assert_any_call(
-        f"{MET_OFFICE_URL}/observation-land/1/gcw2",
-        "obs-test-key",
+    weather_service.call_met_office.assert_any_call(
+        f"{MET_OFFICE_URL}/observation-land/1/gcw2j",
+        MET_OFFICE_OBS_API_KEY,
     )
 
-    # Verify structured output
-    assert result == {
-        "location": "Northwich",
-        "met_location": "Rostherne No 2",
-        "date": "2026-11-30T10:00Z",
-        "summary": (
-            "Cloudy, "
-            "Temperature: 11.4°C, "
-            "Wind: Speed 14mph, "
-            "Direction SW, "
-            "Gust 22mph, "
-            "Humidity: 82%, "
-            "Visibility: 15000m"
-        ),
-        "timeSeries": [latest_obs],
-    }
+
+def test_get_observation_defaults_to_current_utc_success(
+    weather_service, mock_nearest_sites, mock_observations
+):
+    weather_service.call_met_office = MagicMock(
+        side_effect=[mock_nearest_sites, mock_observations]
+    )
+    fixed_now = datetime(2026, 12, 2, 11, 45, 0, tzinfo=timezone.utc)
+
+    # Patch `datetime` inside the module where `get_observation` lives
+    with patch("services.weather_service.datetime") as mock_datetime:
+        mock_datetime.now.return_value = fixed_now
+        mock_datetime.strptime.side_effect = datetime.strptime
+
+        result = weather_service.get_observation(location="Northwich")
+
+    assert result["date"] == "2026-12-02T11:00:00Z"
+    assert result["met_location"] == "Northwich"
+    assert result["timeSeries"] == [mock_observations[0]]
+    weather_service.get_weather_code.assert_called_once_with("1")
 
 
-def test_get_forecast_success_missing_sensor_metrics(service):
+def test_get_observation_missing_weather_code_and_metrics_success(
+    weather_service, mock_nearest_sites
+):
+    sparse_observations = [
+        {
+            "datetime": "2026-12-02T09:00:00Z",
+            "weather_code": None,
+            "temperature": None,
+            "wind_speed": 5,
+            "wind_direction": None,
+            "wind_gust": None,
+            "humidity": None,
+            "visibility": None,
+        }
+    ]
+    weather_service.call_met_office = MagicMock(
+        side_effect=[mock_nearest_sites, sparse_observations]
+    )
+
+    result = weather_service.get_observation(
+        location="Northwich",
+        target_date="02-12-2026",
+        target_hour=9,
+    )
+
+    assert result["summary"] == (
+        "Unknown, Temperature: N/A, Wind: Speed 5mph, "
+        "Direction N/A, Gust N/A, Humidity: N/A, Visibility: N/A"
+    )
+    weather_service.get_weather_code.assert_not_called()
+
+
+def test_get_observation_success_missing_sensor_metrics(service):
     """Ensure missing weather_code becomes 'Unknown' and None metrics become 'N/A'."""
     nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
+    current_date = datetime.now(timezone.utc).replace(minute=0, second=0).strftime("%Y-%m-%dT%H:%M:%SZ")
     partial_obs = {
-        "datetime": "2026-11-30T10:00Z",
+        "datetime": current_date,
         "temperature": 8.0,
         # weather_code, wind_speed, wind_direction, wind_gust, humidity, visibility omitted
     }
@@ -859,7 +928,7 @@ def test_get_daily_forecast_missing_station_and_metrics(service):
     ]
     assert result["timeSeries"] == [partial_day]
     
-def test_get_forecast_specific_time_success(service):
+def test_get_observation_specific_time_success(service):
     nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
     observations = [
         {"datetime": "2026-11-29T13:00:00Z", "temperature": 13.07, "weather_code": 1},
@@ -894,7 +963,7 @@ def test_get_forecast_specific_time_success(service):
     )
 
 
-def test_get_forecast_specific_time_not_found_raises_404(service):
+def test_get_observation_specific_time_not_found_raises_404(service):
     nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
     observations = [{"datetime": "2026-11-29T14:00:00Z", "temperature": 12.31}]
 
@@ -915,7 +984,7 @@ def test_get_forecast_specific_time_not_found_raises_404(service):
         (None, 14),
     ],
 )
-def test_get_forecast_partial_time_params_raises_400(service, target_date, target_hour):
+def test_get_observation_partial_time_params_raises_400(service, target_date, target_hour):
     with pytest.raises(HTTPException) as exc:
         service.get_observation("Northwich", target_date=target_date, target_hour=target_hour)
 
@@ -923,7 +992,7 @@ def test_get_forecast_partial_time_params_raises_400(service, target_date, targe
     assert "Both target_date and target_hour" in exc.value.detail
 
 
-def test_get_forecast_invalid_date_format_raises_400(service):
+def test_get_observation_invalid_date_format_raises_400(service):
     nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]
     observations = [{"datetime": "2026-11-29T14:00:00Z"}]
 

@@ -54,6 +54,7 @@ class StockResponse(Stock):
     overall_change: float        
 
 class StocksResponse(BaseModel):
+    portfolio_value: float
     portfolio_daily_position: float
     portfolio_position: float
     stocks: list[StockResponse]
