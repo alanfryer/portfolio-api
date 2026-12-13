@@ -402,3 +402,96 @@ def test_get_latest_price_uk_pence_normalization_branch(mock_db_service, uk_curr
         
         # 2. Verify that the global ExchangeRateService was completely bypassed
         mock_get_rate.assert_not_called()
+        
+def make_stock(company: str, overall_change: float):
+    stock = MagicMock()
+    stock.company = company
+    stock.overall_change = overall_change
+    return stock
+
+
+def make_valuation(
+    stocks,
+    portfolio_value: float = 10000.0,
+    daily_position: float = -150.0,
+    position: float = -500.0,
+):
+    valuation = MagicMock()
+    valuation.stocks = stocks
+    valuation.portfolio_value = portfolio_value
+    valuation.portfolio_daily_position = daily_position
+    valuation.portfolio_position = position
+    return valuation
+
+
+def test_get_portfolio_losses_returns_only_negative_stocks(portfolio_service):
+    stocks = [
+        make_stock("Acme Corp", -120.50),
+        make_stock("Globex", 300.00),
+        make_stock("Initech", -45.25),
+        make_stock("Umbrella", 0.0),
+    ]
+    valuation = make_valuation(
+        stocks=stocks,
+        portfolio_value=15000.0,
+        daily_position=-50.0,
+        position=-165.75,
+    )
+
+    with patch.object(
+        portfolio_service, "get_portfolio_valuation", return_value=valuation
+    ) as mock_valuation:
+        result = portfolio_service.get_portfolio_losses("port-123")
+
+    mock_valuation.assert_called_once_with("port-123", "down")
+    assert result == {
+        "portfolio_value": 15000.0,
+        "daily_position": -50.0,
+        "position": -165.75,
+        "stocks": [
+            {"company": "Acme Corp", "loss": -120.50},
+            {"company": "Initech", "loss": -45.25},
+        ],
+    }
+
+
+def test_get_portfolio_losses_when_valuation_is_none(portfolio_service):
+    with patch.object(
+        portfolio_service, "get_portfolio_valuation", return_value=None
+    ) as mock_valuation:
+        result = portfolio_service.get_portfolio_losses("missing-id")
+
+    mock_valuation.assert_called_once_with("missing-id", "down")
+    assert result == []
+
+
+def test_get_portfolio_losses_when_no_stocks_have_losses(portfolio_service):
+    stocks = [
+        make_stock("Globex", 250.0),
+        make_stock("Umbrella", 0.0),
+    ]
+    valuation = make_valuation(
+        stocks=stocks,
+        portfolio_value=20000.0,
+        daily_position=100.0,
+        position=250.0,
+    )
+
+    with patch.object(
+        portfolio_service, "get_portfolio_valuation", return_value=valuation
+    ):
+        result = portfolio_service.get_portfolio_losses("port-456")
+
+    assert result["stocks"] == []
+    assert result["portfolio_value"] == 20000.0
+
+
+def test_get_portfolio_losses_with_empty_stocks_list(portfolio_service):
+    valuation = make_valuation(stocks=[])
+
+    with patch.object(
+        portfolio_service, "get_portfolio_valuation", return_value=valuation
+    ):
+        result = portfolio_service.get_portfolio_losses("port-empty")
+
+    assert result["stocks"] == []
