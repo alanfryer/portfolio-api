@@ -1,6 +1,7 @@
 import logging
 from fastapi import APIRouter, status, Depends, HTTPException
 from schemas import Portfolio, Portfolios, Stock, StockBase, StockUpdateInput, StockResponse, StocksResponse
+from typing import Dict
 from services.authorization_service import authenticate
 from services.authorization_service import authorize
 from services.database_service import DatabaseService
@@ -211,3 +212,12 @@ def delete_portfolio_stock(
     db.delete_stock(symbol_upper, portfolio_id)
     logger.info(f"Successfully deleted Stock '{symbol_upper}' from Portfolio: '{portfolio_id}'.")
     return None
+
+@router.get("/{portfolio_id}/losses", response_model=Dict | None, status_code=status.HTTP_200_OK)
+def get_portfolio_losses(
+    portfolio_id: str,
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+    authenticated: dict = Depends(authorize),
+):
+    
+    return portfolio.get_portfolio_losses(portfolio_id)

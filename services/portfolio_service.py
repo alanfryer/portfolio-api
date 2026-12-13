@@ -3,6 +3,7 @@ import logging
 import yfinance as yf
 from fastapi import HTTPException, status
 from schemas import StockResponse, StocksResponse
+from typing import Dict
 from services.database_service import DatabaseService
 from services.exchange_rate_service import ExchangeRateService
 
@@ -137,7 +138,7 @@ class PortfolioService:
                 
                 if (position.lower() == "down") and stock_res.overall_change > 0:
                     continue
-                
+
                 compiled_data.append(stock_res)
             except HTTPException as http_ex:
                 logger.warning(
@@ -147,10 +148,30 @@ class PortfolioService:
                 logger.error(
                     f"Unhandled fatal calculation bypass for ticker symbol {symbol}: {str(e)}"
                 )
-        logger.info(f"{portfolio_value}")
+
         return StocksResponse(
             portfolio_value=round(portfolio_value, 2),
             portfolio_daily_position=round(portfolio_daily_position, 2),
             portfolio_position=round(portfolio_position, 2),
             stocks=compiled_data,
         )
+
+    def get_portfolio_losses(self, portfolio_id: str) -> Dict:
+        valuation = self.get_portfolio_valuation(portfolio_id, "down")
+        if not valuation:
+            return []
+
+        losses = []
+        
+        for stock in valuation.stocks:
+            if stock.overall_change < 0:
+                losses.append({
+                    "company": stock.company,
+                    "loss": stock.overall_change,
+                })
+
+        return {"portfolio_value": valuation.portfolio_value,
+            "daily_position": valuation.portfolio_daily_position,
+            "position": valuation.portfolio_position, 
+            "stocks": losses
+        }
