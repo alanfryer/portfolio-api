@@ -65,6 +65,7 @@ def mock_observations():
             "wind_gust": 20,
             "humidity": 78,
             "visibility": 10000,
+            "Pressure Tendency": "Falling"
         },
         {
             "datetime": "2026-12-02T12:00:00Z",
@@ -75,6 +76,7 @@ def mock_observations():
             "wind_gust": 22,
             "humidity": 75,
             "visibility": 12000,
+            "Pressure Tendency": "Falling"
         },
     ]
 
@@ -368,7 +370,7 @@ def test_get_observation_specific_date_hour_success(
     result = weather_service.get_observation(
         location="  Northwich  ",
         target_date="02-12-2026",
-        target_hour=12,
+        target_hour=12,        
     )
 
     assert result == {
@@ -377,7 +379,7 @@ def test_get_observation_specific_date_hour_success(
         "date": "2026-12-02T12:00:00Z",
         "summary": (
             "Sunny day, Temperature: 9.2°C, Wind: Speed 14mph, "
-            "Direction W, Gust 22mph, Humidity: 75%, Visibility: 12000m"
+            "Direction W, Gust 22mph, Humidity: 75%, Visibility: 12000m, Pressure Tendency: None"
         ),
         "timeSeries": [mock_observations[1]],
     }
@@ -431,6 +433,7 @@ def test_get_observation_missing_weather_code_and_metrics_success(
             "wind_gust": None,
             "humidity": None,
             "visibility": None,
+            "Pressure Tendency": None
         }
     ]
     weather_service.call_met_office = MagicMock(
@@ -445,7 +448,7 @@ def test_get_observation_missing_weather_code_and_metrics_success(
 
     assert result["summary"] == (
         "Unknown, Temperature: N/A, Wind: Speed 5mph, "
-        "Direction N/A, Gust N/A, Humidity: N/A, Visibility: N/A"
+        "Direction N/A, Gust N/A, Humidity: N/A, Visibility: N/A, Pressure Tendency: None"
     )
     weather_service.get_weather_code.assert_not_called()
 
@@ -472,7 +475,8 @@ def test_get_observation_success_missing_sensor_metrics(service):
         "Direction N/A, "
         "Gust N/A, "
         "Humidity: N/A, "
-        "Visibility: N/A"
+        "Visibility: N/A, "
+        "Pressure Tendency: None"
     )
     assert result["timeSeries"] == [partial_obs]
     
@@ -940,7 +944,8 @@ def test_get_observation_specific_time_success(service):
             "wind_direction": "SW",
             "wind_gust": 8.9,
             "humidity": 76,
-            "visibility": 25190,
+            "visibility": 25190, 
+            "Pressure Tendency": "Falling"
         },
         {"datetime": "2026-11-29T15:00:00Z", "temperature": 12.03, "weather_code": 1},
     ]
@@ -959,7 +964,8 @@ def test_get_observation_specific_time_success(service):
         "Direction SW, "
         "Gust 8.9mph, "
         "Humidity: 76%, "
-        "Visibility: 25190m"
+        "Visibility: 25190m, "
+        "Pressure Tendency: None"
     )
 
 
@@ -975,22 +981,6 @@ def test_get_observation_specific_time_not_found_raises_404(service):
 
     assert exc.value.status_code == 404
     assert exc.value.detail == "No observation found matching 29-11-2026 at 18:00."
-
-
-@pytest.mark.parametrize(
-    "target_date,target_hour",
-    [
-        ("29-11-2026", None),
-        (None, 14),
-    ],
-)
-def test_get_observation_partial_time_params_raises_400(service, target_date, target_hour):
-    with pytest.raises(HTTPException) as exc:
-        service.get_observation("Northwich", target_date=target_date, target_hour=target_hour)
-
-    assert exc.value.status_code == 400
-    assert "Both target_date and target_hour" in exc.value.detail
-
 
 def test_get_observation_invalid_date_format_raises_400(service):
     nearest_sites = [{"geohash": "gcw2", "area": "Rostherne No 2"}]

@@ -14,6 +14,12 @@ GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 WEATHER_CODES_FILE = "weather_codes.json"
 MET_OFFICE_API_KEY = os.getenv("MET_OFFICE_API_KEY", "").strip()
 MET_OFFICE_OBS_API_KEY = os.getenv("MET_OFFICE_OBS_API_KEY", "").strip()
+
+PRESSURE_TENDENCIES = {
+    "S": "Steady",
+    "R": "Rising",
+    "F": "Falling"
+}
 # Setup standard structured logging instead of using print()
 logger = logging.getLogger("portfolio_app")
 
@@ -43,6 +49,7 @@ def _fetch_open_meteo_coords(cleaned_location: str) -> Optional[Tuple[float, flo
     top_match = results[0]
     return float(top_match["latitude"]), float(top_match["longitude"])
 class WeatherService:
+
     WEATHER_CODES: Dict[str, str] = None
     def __init__(self):
         if WeatherService.WEATHER_CODES is None:
@@ -167,7 +174,15 @@ class WeatherService:
     def _format_metric(value: Any, unit: str = "") -> str:
         """Format an observation metric cleanly when sensor readings are missing."""
         return f"{value}{unit}" if value is not None else "N/A"
+    
+    @staticmethod
+    def get_pressure_tendency(value: str) -> str | None:
+        
+        if not value:
+            return None
 
+        return PRESSURE_TENDENCIES.get(value.upper())
+        
     def get_observation(
         self,
         location: str,
@@ -175,16 +190,18 @@ class WeatherService:
         target_hour: Optional[int] = None,
     ) -> Dict:
         """Retrieve and format Met Office observations for a location (latest or specific date/hour)."""
+        
+        if target_hour is None:
+            target_hour = datetime.now(timezone.utc).hour    
+            
+        if target_date is None:
+            # If the date and time parameters are not set then set to the current date and hour
+            target_date = datetime.now(timezone.utc).strftime("%d-%m-%Y")
+        
         if not location or not location.strip():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Location must be provided.",
-            )
-
-        if (target_date is None) != (target_hour is None):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Both target_date and target_hour must be provided together.",
             )
 
         try:
@@ -243,10 +260,7 @@ class WeatherService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="No current weather observations available for this station.",
             )
-        if target_date is None and target_hour is None:
-            # If the date and time parameters are not set then set to the current date and hour
-            target_date = datetime.now(timezone.utc).strftime("%d-%m-%Y")
-            target_hour = datetime.now(timezone.utc).hour
+
             
         # 3. Select observation (specific timestamp via next() or latest)
 
@@ -275,7 +289,7 @@ class WeatherService:
             self.get_weather_code(str(weather_code)) if weather_code is not None else "Unknown"
         )
         weather_date = selected.get("datetime")
-
+        
         summary = (
             f"{weather_description}, "
             f"Temperature: {self._format_metric(selected.get('temperature'), '°C')}, "
@@ -283,7 +297,8 @@ class WeatherService:
             f"Direction {self._format_metric(selected.get('wind_direction'))}, "
             f"Gust {self._format_metric(selected.get('wind_gust'), 'mph')}, "
             f"Humidity: {self._format_metric(selected.get('humidity'), '%')}, "
-            f"Visibility: {self._format_metric(selected.get('visibility'), 'm')}"
+            f"Visibility: {self._format_metric(selected.get('visibility'), 'm')}, "
+            f"Pressure Tendency: {self.get_pressure_tendency(selected.get("pressure_tendency"))}"
         )
 
         logger.info("Weather Observation for '%s': %s %s", location, weather_date, summary)
@@ -298,7 +313,14 @@ class WeatherService:
 
     def get_hourly_forecast(self, location: str, target_date: str, target_hour: int) -> Dict:
         """Parse a forecast dictionary and return the formatted weather string for a target date and hour."""
-        
+
+        if target_date is None:
+            # If the date and time parameters are not set then set to the current date and hour
+            target_date = datetime.now(timezone.utc).strftime("%d-%m-%Y")
+
+        if target_hour is None:
+            target_hour = datetime.now(timezone.utc).hour    
+                    
         lat, lon = self.get_location_coordinates(location)
 
         query_params = {
@@ -380,6 +402,10 @@ class WeatherService:
 
     def get_daily_forecast(self, location: str, target_date: str) -> Dict:
         """Parse a forecast dictionary and return the formatted weather string for a target date."""
+
+        if target_date is None:
+            # If the date and time parameters are not set then set to the current date and hour
+            target_date = datetime.now(timezone.utc).strftime("%d-%m-%Y")
         
         lat, lon = self.get_location_coordinates(location)
 

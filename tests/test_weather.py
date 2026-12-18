@@ -38,28 +38,19 @@ def test_get_hourly_forecast_success(client, mock_weather_service):
 
     response = client.get(
         "/v1/weather/hourly",
-        params={"location": "Northwich", "date": "2026-12-01", "hour": 14},
+        params={"location": "Northwich", "target_date": "01-12-2026", "target_hour": 14},
     )
 
     assert response.status_code == 200
     assert response.json() == expected_response
     mock_weather_service.get_hourly_forecast.assert_called_once_with(
-        "Northwich", "2026-12-01", 14
+        "Northwich", "01-12-2026", 14
     )
-
-
-def test_get_hourly_forecast_missing_params(client, mock_weather_service):
-    # Omitting required 'hour' and 'date' parameters
-    response = client.get("/v1/weather/hourly", params={"location": "Northwich"})
-
-    assert response.status_code == 422
-    mock_weather_service.get_hourly_forecast.assert_not_called()
-
 
 def test_get_hourly_forecast_invalid_hour_type(client, mock_weather_service):
     response = client.get(
         "/v1/weather/hourly",
-        params={"location": "Northwich", "date": "2026-12-01", "hour": "not-an-int"},
+        params={"location": "Northwich", "target_date": "01-12-2026", "target_hour": "not-an-int"},
     )
 
     assert response.status_code == 422
@@ -77,27 +68,20 @@ def test_get_daily_forecast_success(client, mock_weather_service):
 
     response = client.get(
         "/v1/weather/daily",
-        params={"location": "Northwich", "date": "2026-12-01"},
+        params={"location": "Northwich", "target_date": "01-12-2026"},
     )
 
     assert response.status_code == 200
     assert response.json() == expected_response
     mock_weather_service.get_daily_forecast.assert_called_once_with(
-        "Northwich", "2026-12-01"
+        "Northwich", "01-12-2026"
     )
 
-
-def test_get_daily_forecast_missing_date(client, mock_weather_service):
-    response = client.get("/v1/weather/daily", params={"location": "Northwich"})
-
-    assert response.status_code == 422
-    mock_weather_service.get_daily_forecast.assert_not_called()
 
 
 # ==========================================
 # Tests for GET /v1/weather/observations
 # ==========================================
-
 
 def test_get_observation_all_params_success(client, mock_weather_service):
     expected_response = {"location": "Northwich", "observed_temp": 11.2}
